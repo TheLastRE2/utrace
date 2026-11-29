@@ -20,6 +20,36 @@
 #define C_GRN(nc) ((nc) ? "" : "\033[1;32m")
 #define C_DIM(nc) ((nc) ? "" : "\033[2m")
 
+typedef struct {
+    uint64_t calls[UTRACE_MAX_NR];
+    uint64_t errors[UTRACE_MAX_NR];
+    uint64_t total_calls;
+    uint64_t total_errors;
+} sc_stats_t;
+
+static void print_syscall_summary(const sc_stats_t *st, bool nc) {
+    fprintf(stderr, "\n%s--[ Syscall Execution Summary ]--%s\n", C_CYN(nc), C_RST(nc));
+    fprintf(stderr, "  %-5s %-18s %10s %10s  %s\n", "NR", "SYSCALL", "CALLS", "ERRORS", "PROFILE");
+    fprintf(stderr, "  %-5s %-18s %10s %10s  %s\n", "-----", "------------------", "----------", "----------", "--------");
+
+    for (size_t nr = 0; nr < UTRACE_MAX_NR; nr++) {
+        if (st->calls[nr] == 0) {
+            continue;
+        }
+        bool sec = syscall_is_security_relevant(nr);
+        fprintf(stderr, "  %-5zu %-18s %10" PRIu64 " %10" PRIu64 "  %s%s%s\n",
+                nr,
+                syscall_name_x64(nr),
+                st->calls[nr],
+                st->errors[nr],
+                sec ? C_YEL(nc) : "",
+                sec ? "security-sensitive" : "-",
+                sec ? C_RST(nc) : "");
+    }
+    fprintf(stderr, "  %-5s %-18s %10" PRIu64 " %10" PRIu64 "\n",
+            "TOTAL", "", st->total_calls, st->total_errors);
+}
+
 static void print_reg(const char *name, uint64_t val, const proc_maps_t *maps, bool nc) {
     const mem_region_t *r = maps_find(maps, val);
     ssize_t cyc = cyclic_find_u64(val, 4096);
@@ -47,9 +77,12 @@ static void write_json_report(const char *path, int sig, uint64_t fault_addr,
         return;
     }
     fprintf(fp, "{\n");
+    fprintf(fp, "  \"tool\": \"utrace\",\n");
+    fprintf(fp, "  \"version\": \"%s\",\n", UTRACE_VERSION);
     fprintf(fp, "  \"signal\": %d,\n", sig);
     fprintf(fp, "  \"signal_name\": \"%s\",\n", strsignal(sig) ? strsignal(sig) : "unknown");
     fprintf(fp, "  \"fault_address\": \"0x%016" PRIx64 "\",\n", fault_addr);
+    fprintf(fp, "  \"abi_rsp_16b_aligned\": %s,\n", ((regs->rsp & 0xfULL) == 0) ? "true" : "false");
     fprintf(fp, "  \"registers\": {\n");
     fprintf(fp, "    \"rip\": \"0x%016llx\",\n", (unsigned long long)regs->rip);
     fprintf(fp, "    \"rsp\": \"0x%016llx\",\n", (unsigned long long)regs->rsp);
@@ -102,9 +135,13 @@ static void dump_crash_state(pid_t pid, int sig, const utrace_opts_t *opts) {
     print_reg("RDI", regs.rdi, &maps, nc);
     print_reg("R8",  regs.r8,  &maps, nc);
     print_reg("R9",  regs.r9,  &maps, nc);
+    print_reg("R12", regs.r12, &maps, nc);
+    print_reg("R13", regs.r13, &maps, nc);
+    print_reg("R14", regs.r14, &maps, nc);
+    print_reg("R15", regs.r15, &maps, nc);
 
     if ((regs.rsp & 0xfULL) != 0) {
-        printf("\n  %s[!] ABI Note:%s RSP (0x%llx) is not 16-byte aligned (watch for movaps faults).\n",
+        printf("\n  %s[!] ABI Alignment:%s RSP (0x%llx) is not 16-byte aligned (SSE movaps hazard).\n",
                C_YEL(nc), C_RST(nc), (unsigned long long)regs.rsp);
     }
 
@@ -174,18 +211,28 @@ int utrace_run(const utrace_opts_t *opts, char *const argv[]) {
     long pt_opts = PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXIT;
     ptrace(PTRACE_SETOPTIONS, child, NULL, (void *)pt_opts);
 
+    sc_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+
+    bool need_sc = opts->trace_syscalls || opts->syscall_summary || opts->security_only;
     bool in_syscall = false;
     uint64_t active_sc = 0;
     uint64_t sc_args[3] = {0};
 
-    enum __ptrace_request step_req = opts->trace_syscalls ? PTRACE_SYSCALL : PTRACE_CONT;
+    enum __ptrace_request step_req = need_sc ? PTRACE_SYSCALL : PTRACE_CONT;
     ptrace(step_req, child, NULL, NULL);
 
     while (waitpid(child, &status, 0) > 0) {
         if (WIFEXITED(status)) {
+            if (opts->syscall_summary) {
+                print_syscall_summary(&stats, opts->no_color);
+            }
             return WEXITSTATUS(status);
         }
         if (WIFSIGNALED(status)) {
+            if (opts->syscall_summary) {
+                print_syscall_summary(&stats, opts->no_color);
+            }
             return 128 + WTERMSIG(status);
         }
         if (!WIFSTOPPED(status)) {
@@ -193,7 +240,7 @@ int utrace_run(const utrace_opts_t *opts, char *const argv[]) {
         }
 
         int sig = WSTOPSIG(status);
-        if (sig == (SIGTRAP | 0x80) && opts->trace_syscalls) {
+        if (sig == (SIGTRAP | 0x80) && need_sc) {
             struct user_regs_struct regs;
             ptrace(PTRACE_GETREGS, child, NULL, &regs);
             if (!in_syscall) {
@@ -203,13 +250,28 @@ int utrace_run(const utrace_opts_t *opts, char *const argv[]) {
                 sc_args[2] = regs.rdx;
                 in_syscall = true;
             } else {
-                const char *name = syscall_name_x64(active_sc);
+                int64_t sret = (int64_t)regs.rax;
+                bool is_err = (sret < 0 && sret >= -4095);
+                if (active_sc < UTRACE_MAX_NR) {
+                    stats.calls[active_sc]++;
+                    if (is_err) {
+                        stats.errors[active_sc]++;
+                    }
+                }
+                stats.total_calls++;
+                if (is_err) {
+                    stats.total_errors++;
+                }
+
                 bool sec = syscall_is_security_relevant(active_sc);
-                fprintf(stderr, "%s[sc #%-3" PRIu64 "] %-14s(0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ") = 0x%llx%s\n",
-                        sec ? C_YEL(opts->no_color) : C_DIM(opts->no_color),
-                        active_sc, name, sc_args[0], sc_args[1], sc_args[2],
-                        (unsigned long long)regs.rax,
-                        C_RST(opts->no_color));
+                if (opts->trace_syscalls || (opts->security_only && sec)) {
+                    const char *name = syscall_name_x64(active_sc);
+                    fprintf(stderr, "%s[sc #%-3" PRIu64 "] %-16s(0x%" PRIx64 ", 0x%" PRIx64 ", 0x%" PRIx64 ") = 0x%llx%s\n",
+                            sec ? C_YEL(opts->no_color) : C_DIM(opts->no_color),
+                            active_sc, name, sc_args[0], sc_args[1], sc_args[2],
+                            (unsigned long long)regs.rax,
+                            C_RST(opts->no_color));
+                }
                 in_syscall = false;
             }
             ptrace(step_req, child, NULL, NULL);
@@ -228,6 +290,9 @@ int utrace_run(const utrace_opts_t *opts, char *const argv[]) {
 
         if (is_fatal_fault(sig)) {
             dump_crash_state(child, sig, opts);
+            if (opts->syscall_summary) {
+                print_syscall_summary(&stats, opts->no_color);
+            }
             ptrace(PTRACE_CONT, child, NULL, (void *)(uintptr_t)sig);
             waitpid(child, &status, 0);
             return 128 + sig;

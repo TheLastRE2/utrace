@@ -6,8 +6,10 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#define UTRACE_VERSION  "0.2.0"
 #define UTRACE_MAX_MAPS 512
 #define UTRACE_PATH_MAX 256
+#define UTRACE_MAX_NR   512
 
 typedef struct {
     uint64_t start;
@@ -24,6 +26,8 @@ typedef struct {
 
 typedef struct {
     bool trace_syscalls;
+    bool syscall_summary;
+    bool security_only;
     bool no_color;
     const char *json_out;
     size_t telescope_depth;

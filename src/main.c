@@ -8,23 +8,28 @@
 
 static void usage(const char *prog) {
     fprintf(stderr,
-            "utrace - x86-64 Linux ptrace crash triager & syscall inspector\n\n"
+            "utrace v%s - x86-64 Linux ptrace crash analyzer & syscall profiler\n\n"
             "Usage:\n"
             "  %s [options] -- <program> [args...]\n"
             "  %s --cyclic <length>\n"
-            "  %s --offset <hex_value_or_4char_string>\n\n"
-            "Options:\n"
-            "  -s, --syscalls       Trace x86-64 syscalls and highlight security-sensitive calls\n"
-            "  -t, --telescope <n>  Number of RSP QWORD slots to telescope on crash (default: 8)\n"
-            "  -j, --json <file>    Write structured JSON crash telemetry to <file>\n"
-            "  --no-color           Disable ANSI color sequences\n"
-            "  -h, --help           Show this help message\n",
-            prog, prog, prog);
+            "  %s --offset <hex_value_or_subsequence>\n\n"
+            "Tracing & Triage Options:\n"
+            "  -s, --syscalls       Trace all x86-64 syscalls and return values\n"
+            "  -S, --security-only  Trace only security-sensitive syscalls (execve, mprotect, seccomp, ...)\n"
+            "  -c, --summary        Print aggregated syscall invocation & error table on exit\n"
+            "  -t, --telescope <n>  Number of RSP QWORD slots to inspect on fault (default: 8)\n"
+            "  -j, --json <file>    Export structured JSON crash telemetry to <file>\n"
+            "      --no-color       Disable ANSI terminal color formatting\n"
+            "  -V, --version        Print version and exit\n"
+            "  -h, --help           Display this help text\n",
+            UTRACE_VERSION, prog, prog, prog);
 }
 
 int main(int argc, char **argv) {
     utrace_opts_t opts = {
         .trace_syscalls = false,
+        .syscall_summary = false,
+        .security_only = false,
         .no_color = false,
         .json_out = NULL,
         .telescope_depth = 8,
@@ -39,8 +44,17 @@ int main(int argc, char **argv) {
         } else if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
             usage(argv[0]);
             return 0;
+        } else if (strcmp(arg, "-V") == 0 || strcmp(arg, "--version") == 0) {
+            printf("utrace %s\n", UTRACE_VERSION);
+            return 0;
         } else if (strcmp(arg, "-s") == 0 || strcmp(arg, "--syscalls") == 0) {
             opts.trace_syscalls = true;
+            idx++;
+        } else if (strcmp(arg, "-S") == 0 || strcmp(arg, "--security-only") == 0) {
+            opts.security_only = true;
+            idx++;
+        } else if (strcmp(arg, "-c") == 0 || strcmp(arg, "--summary") == 0) {
+            opts.syscall_summary = true;
             idx++;
         } else if (strcmp(arg, "--no-color") == 0) {
             opts.no_color = true;
@@ -57,7 +71,7 @@ int main(int argc, char **argv) {
         } else if (strcmp(arg, "--cyclic") == 0 && idx + 1 < argc) {
             size_t len = (size_t)strtoul(argv[++idx], NULL, 10);
             if (len == 0 || len > 65536) {
-                fprintf(stderr, "error: cyclic length must be between 1 and 65536\n");
+                fprintf(stderr, "error: cyclic length must be in 1..65536\n");
                 return 1;
             }
             char *buf = malloc(len + 1);
