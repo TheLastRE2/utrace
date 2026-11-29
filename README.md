@@ -1,6 +1,6 @@
 # utrace
 
-![Tests](https://img.shields.io/badge/tests-passing-brightgreen)
+[![CI](https://github.com/AceOfH34rts/utrace/actions/workflows/ci.yml/badge.svg)](https://github.com/AceOfH34rts/utrace/actions/workflows/ci.yml)
 ![Language](https://img.shields.io/badge/language-C17-00599C)
 ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-FCC624)
 ![License](https://img.shields.io/badge/license-MIT-green)
