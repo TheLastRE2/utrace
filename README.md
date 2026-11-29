@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/AceOfH34rts/utrace)](https://github.com/AceOfH34rts/utrace/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**`utrace`** is a standalone x86-64 Linux `ptrace` crash analyzer, stack/register VMA resolver, and syscall profiler written in C17 with zero external dependencies. It provides immediate crash context, ABI alignment diagnostics, De Bruijn offset resolution, and syscall profiling in minimal environments and containers where `gdb` + `pwndbg` are unavailable.
+**`utrace`** is a standalone x86-64 Linux `ptrace` crash analyzer, stack/register VMA resolver, and syscall profiler written in C with zero external dependencies. It provides immediate crash context, ABI alignment diagnostics, De Bruijn offset resolution, and syscall profiling in minimal environments and containers where `gdb` + `pwndbg` are unavailable.
 
 ---
 
